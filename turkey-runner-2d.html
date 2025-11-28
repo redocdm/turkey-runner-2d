@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Turkey Runner: The Great Escape</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+        
+        body {
+            font-family: 'Press Start 2P', cursive;
+            overflow: hidden;
+            touch-action: none; /* Prevent zooming on mobile */
+        }
+        
+        #gameCanvas {
+            background: linear-gradient(to bottom, #87CEEB, #E0F7FA);
+        }
+
+        .pixel-text {
+            text-shadow: 2px 2px 0 #000;
+        }
+
+        /* Animation for the 'Pardon' effect */
+        @keyframes rainbow {
+            0% { filter: hue-rotate(0deg); }
+            100% { filter: hue-rotate(360deg); }
+        }
+        
+        .pardon-active {
+            animation: rainbow 0.5s linear infinite;
+        }
+    </style>
+</head>
+<body class="bg-slate-900 h-screen w-screen flex items-center justify-center select-none">
+
+    <!-- Game Container -->
+    <div class="relative w-full h-full max-w-4xl max-h-[600px] bg-black shadow-2xl overflow-hidden rounded-xl border-4 border-orange-500">
+        
+        <!-- Canvas -->
+        <canvas id="gameCanvas" class="w-full h-full block"></canvas>
+
+        <!-- UI: Score -->
+        <div class="absolute top-4 left-4 text-white text-xl z-10 pixel-text">
+            SCORE: <span id="scoreEl">0</span>
+        </div>
+
+        <!-- UI: High Score -->
+        <div class="absolute top-4 right-4 text-yellow-300 text-sm z-10 pixel-text">
+            HI: <span id="highScoreEl">0</span>
+        </div>
+
+        <!-- Start Screen -->
+        <div id="startScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20">
+            <h1 class="text-4xl md:text-6xl text-orange-500 mb-4 pixel-text text-center leading-tight">TURKEY<br>RUNNER</h1>
+            <p class="text-white text-sm md:text-base mb-8 text-center max-w-md leading-6 px-4">
+                Run with Left/Right Arrows.<br>
+                Jump on Farmers to defeat them!<br>
+                <span class="text-yellow-400">PARDON MODE: Hold Space to BUTTER BALL ROLL! 🧈</span><br>
+                Eat Corn 🌽 for points.
+            </p>
+            <button id="startBtn" class="bg-orange-600 hover:bg-orange-500 text-white py-4 px-8 rounded border-b-4 border-orange-800 active:border-b-0 active:translate-y-1 transition-all pixel-text">
+                START RUNNING
+            </button>
+            <p class="text-gray-400 text-xs mt-4">Space (Roll/Jump) / Arrows to Move</p>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="gameOverScreen" class="hidden absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-30">
+            <h2 class="text-red-500 text-4xl md:text-5xl mb-2 pixel-text">BASTED!</h2>
+            <p class="text-white text-lg mb-6">Score: <span id="finalScore">0</span></p>
+            <div id="newHighScore" class="hidden text-yellow-300 text-sm mb-6 animate-pulse">NEW HIGH SCORE!</div>
+            <button id="restartBtn" class="bg-green-600 hover:bg-green-500 text-white py-4 px-8 rounded border-b-4 border-green-800 active:border-b-0 active:translate-y-1 transition-all pixel-text">
+                TRY AGAIN
+            </button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // UI Elements
+    const startScreen = document.getElementById('startScreen');
+    const gameOverScreen = document.getElementById('gameOverScreen');
+    const scoreEl = document.getElementById('scoreEl');
+    const highScoreEl = document.getElementById('highScoreEl');
+    const finalScoreEl = document.getElementById('finalScore');
+    const startBtn = document.getElementById('startBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const newHighScoreEl = document.getElementById('newHighScore');
+
+    // Game State
+    let gameRunning = false;
+    let frameId;
+    let score = 0;
+    let highScore = localStorage.getItem('turkeyRunnerHighScore') || 0;
+    let gameSpeed = 5;
+    let frameCount = 0;
+    let difficultyMultiplier = 1;
+
+    // Controls
+    const keys = {
+        right: false,
+        left: false,
+        up: false
+    };
+
+    highScoreEl.innerText = highScore;
+
+    // Resizing
+    function resize() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+        groundY = canvas.height - 50;
+    }
+    window.addEventListener('resize', () => {
+        resize();
+        if(!gameRunning && !gameOverScreen.classList.contains('hidden')) {
+             // Redraw static game over state if needed
+        }
+    });
+
+    // Game Objects
+    let groundY;
+    
+    const turkey = {
+        x: 50,
+        y: 0,
+        width: 40,
+        height: 40,
+        dy: 0,
+        dx: 0,
+        speed: 5,
+        jumpPower: -15,
+        gravity: 0.8,
+        grounded: false,
+        emoji: "🦃",
+        rotation: 0,
+        isPardoned: false,
+        isButterBall: false, // New State
+        pardonTimer: 0
+    };
+
+    let obstacles = [];
+    let clouds = [];
+    let items = [];
+    let particles = [];
+
+    // Assets (Emojis)
+    const obstacleTypes = [
+        { emoji: "👨‍🌾", width: 40, height: 50, yOffset: 0, name: "Farmer" },
+        { emoji: "🚜", width: 60, height: 40, yOffset: 10, name: "Tractor" },
+        { emoji: "🔥", width: 30, height: 30, yOffset: 0, name: "Oven" }, // Oven fire
+        { emoji: "🧱", width: 40, height: 40, yOffset: 0, name: "Wall" }
+    ];
+
+    const itemTypes = [
+        { emoji: "🌽", value: 10, type: 'score' },
+        { emoji: "🐛", value: 20, type: 'score' },
+        { emoji: "📜", value: 0, type: 'pardon' } // The Pardon Scroll
+    ];
+
+    // Input Handling
+    function jump() {
+        if (!gameRunning) return;
+        if (turkey.grounded) {
+            turkey.dy = turkey.jumpPower;
+            turkey.grounded = false;
+            createParticles(turkey.x + 20, turkey.y + 40, "#8B4513", 5); // Dust
+        }
+    }
+
+    window.addEventListener('keydown', (e) => {
+        // Space Logic
+        if (e.code === 'Space') {
+            e.preventDefault();
+            if (turkey.isPardoned) {
+                turkey.isButterBall = true; // Activate Roll
+            } else {
+                jump(); // Normal Jump
+            }
+        } 
+        // ArrowUp is strictly jump
+        else if (e.code === 'ArrowUp') {
+            e.preventDefault(); 
+            jump();
+        }
+        
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space') {
+            turkey.isButterBall = false; // Stop Roll
+        }
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    });
+
+    window.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        jump();
+    }, { passive: false });
+    
+    window.addEventListener('mousedown', (e) => {
+        jump();
+    });
+
+    startBtn.addEventListener('click', startGame);
+    restartBtn.addEventListener('click', startGame);
+
+    // Particles System
+    class Particle {
+        constructor(x, y, color) {
+            this.x = x;
+            this.y = y;
+            this.size = Math.random() * 3 + 1;
+            this.speedX = Math.random() * 2 - 1;
+            this.speedY = Math.random() * 2 - 1;
+            this.color = color;
+            this.life = 30;
+        }
+        update() {
+            this.x += this.speedX;
+            this.y += this.speedY;
+            this.life--;
+        }
+        draw() {
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, this.size, this.size);
+        }
+    }
+
+    function createParticles(x, y, color, count) {
+        for(let i=0; i<count; i++) {
+            particles.push(new Particle(x, y, color));
+        }
+    }
+
+    // Logic
+    function spawnObstacle() {
+        const type = obstacleTypes[Math.floor(Math.random() * obstacleTypes.length)];
+        obstacles.push({
+            x: canvas.width,
+            y: groundY - type.height + type.yOffset,
+            width: type.width,
+            height: type.height,
+            emoji: type.emoji,
+            passed: false
+        });
+    }
+
+    function spawnItem() {
+        const type = itemTypes[Math.floor(Math.random() * itemTypes.length)];
+        // Spawn at random heights (jumpable or ground)
+        const isHigh = Math.random() > 0.5;
+        const yPos = isHigh ? groundY - 90 : groundY - 30;
+        
+        items.push({
+            x: canvas.width + 50 + Math.random() * 100, // Offset from obstacles slightly
+            y: yPos,
+            width: 30,
+            height: 30,
+            type: type.type,
+            value: type.value,
+            emoji: type.emoji,
+            collected: false
+        });
+    }
+
+    function spawnCloud() {
+        clouds.push({
+            x: canvas.width,
+            y: Math.random() * (canvas.height / 2),
+            speed: Math.random() * 0.5 + 0.5,
+            size: Math.random() * 40 + 20
+        });
+    }
+
+    function startGame() {
+        resize();
+        gameRunning = true;
+        score = 0;
+        scoreEl.innerText = "0";
+        gameSpeed = 5;
+        difficultyMultiplier = 1;
+        frameCount = 0;
+        obstacles = [];
+        items = [];
+        particles = [];
+        clouds = [];
+        
+        turkey.x = 50;
+        turkey.y = groundY - turkey.height;
+        turkey.dy = 0;
+        turkey.isPardoned = false;
+        turkey.isButterBall = false;
+        
+        startScreen.classList.add('hidden');
+        gameOverScreen.classList.add('hidden');
+        newHighScoreEl.classList.add('hidden');
+        
+        // Pre-populate some clouds
+        for(let i=0; i<5; i++) {
+            clouds.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * (canvas.height/2),
+                speed: Math.random() * 0.5 + 0.5,
+                size: Math.random() * 40 + 20
+            });
+        }
+
+        loop();
+    }
+
+    function gameOver() {
+        gameRunning = false;
+        cancelAnimationFrame(frameId);
+        
+        finalScoreEl.innerText = score;
+        if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('turkeyRunnerHighScore', highScore);
+            highScoreEl.innerText = highScore;
+            newHighScoreEl.classList.remove('hidden');
+        }
+        
+        gameOverScreen.classList.remove('hidden');
+    }
+
+    function loop() {
+        if (!gameRunning) return;
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        frameCount++;
+
+        // Increase Speed/Difficulty
+        if (frameCount % 600 === 0) {
+            gameSpeed += 0.5;
+            difficultyMultiplier += 0.1;
+        }
+
+        // Draw Ground
+        ctx.fillStyle = "#228B22"; // Forest Green
+        ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+        // Grass details
+        ctx.fillStyle = "#006400";
+        for (let i = 0; i < canvas.width; i += 50) {
+            ctx.fillRect(i - (frameCount * gameSpeed) % 50, groundY, 48, 5);
+        }
+
+        // Clouds
+        if (frameCount % 200 === 0) spawnCloud();
+        clouds.forEach((c, index) => {
+            c.x -= c.speed;
+            ctx.font = `${c.size}px Arial`;
+            ctx.fillText("☁️", c.x, c.y);
+            if (c.x < -100) clouds.splice(index, 1);
+        });
+
+        // Turkey Physics
+        turkey.dy += turkey.gravity;
+        
+        // Butter Ball Physics (Stay grounded & Roll forward)
+        if (turkey.isButterBall) {
+            turkey.dy += 1.0; // Extra gravity to stay grounded
+        }
+
+        turkey.y += turkey.dy;
+
+        // Horizontal Movement logic
+        // Move if Right Key pressed OR if Rolling
+        if ((keys.right || turkey.isButterBall) && turkey.x < canvas.width - turkey.width) {
+            turkey.x += turkey.speed;
+        }
+        if (keys.left && turkey.x > 0) {
+            turkey.x -= turkey.speed;
+        }
+
+        // Ground Collision
+        if (turkey.y + turkey.height > groundY) {
+            turkey.y = groundY - turkey.height;
+            turkey.dy = 0;
+            turkey.grounded = true;
+            turkey.rotation = 0;
+            // Note: We don't disable isButterBall here, because we want to roll ON the ground
+        } else {
+            // Rotate while jumping
+            if (!turkey.isButterBall) turkey.rotation += 5;
+        }
+
+        // Draw Turkey
+        ctx.save();
+        ctx.translate(turkey.x + turkey.width/2, turkey.y + turkey.height/2);
+        
+        // Wobble or Rotate
+        if (turkey.isButterBall) {
+            // BUTTER BALL ANIMATION: Spin fast
+            ctx.rotate(frameCount * 0.5);
+        } else if (turkey.grounded) {
+            const wobble = Math.sin(frameCount * 0.2) * 0.1;
+            ctx.rotate(wobble);
+        }
+        
+        // Pardon Effect (Visuals)
+        if (turkey.isPardoned) {
+            ctx.shadowColor = `hsl(${frameCount * 10}, 100%, 50%)`;
+            ctx.shadowBlur = 20;
+            turkey.pardonTimer--;
+            if (turkey.pardonTimer <= 0) {
+                turkey.isPardoned = false;
+                turkey.isButterBall = false;
+            }
+        } else {
+            ctx.shadowBlur = 0;
+        }
+
+        ctx.font = "40px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        // Flip turkey horizontally to face right
+        ctx.scale(-1, 1); 
+        
+        // DRAW BUTTER OR TURKEY
+        if (turkey.isButterBall) {
+            ctx.fillText("🧈", 0, 0);
+        } else {
+            ctx.fillText(turkey.emoji, 0, 0);
+        }
+        
+        ctx.restore();
+        
+        // Pardon Timer Bar
+        if(turkey.isPardoned) {
+            ctx.fillStyle = "gold";
+            ctx.fillRect(turkey.x, turkey.y - 10, (turkey.pardonTimer/300) * 40, 5);
+        }
+
+        // Spawning Logic
+        const minSpawnRate = Math.max(60, 150 - (gameSpeed * 5)); 
+        if (frameCount % Math.floor(minSpawnRate) === 0) {
+            if (Math.random() > 0.3) spawnObstacle();
+            else spawnItem();
+        }
+
+        // Obstacles
+        for (let i = obstacles.length - 1; i >= 0; i--) {
+            let obs = obstacles[i];
+            obs.x -= gameSpeed;
+            
+            // Draw
+            ctx.font = "40px Arial";
+            ctx.fillText(obs.emoji, obs.x, obs.y + 35);
+
+            // Collision Detection
+            if (
+                turkey.x < obs.x + obs.width - 10 &&
+                turkey.x + turkey.width - 10 > obs.x &&
+                turkey.y < obs.y + obs.height - 10 &&
+                turkey.y + turkey.height > obs.y
+            ) {
+                const hitTop = (turkey.y + turkey.height - turkey.dy) <= (obs.y + 20);
+                
+                // STOMP MECHANIC (Mario Style) OR BUTTER BALL ATTACK
+                if ((turkey.dy > 0 && hitTop) || turkey.isButterBall) {
+                     // Success Stomp/Roll!
+                     // If rolling, don't bounce up, just keep rolling
+                     if (!turkey.isButterBall) turkey.dy = -12; 
+                     
+                     createParticles(obs.x, obs.y, "orange", 15);
+                     obstacles.splice(i, 1);
+                     score += 25; // Bonus for stomp
+                     scoreEl.innerText = score;
+                     
+                     // Text Pop up
+                     const pop = document.createElement('div');
+                     pop.innerText = turkey.isButterBall ? "BUTTERED!" : "STOMPED!";
+                     pop.style.position = 'absolute';
+                     pop.style.left = (turkey.x + 20) + 'px';
+                     pop.style.top = (turkey.y - 20) + 'px';
+                     pop.style.color = '#fff';
+                     pop.style.fontWeight = 'bold';
+                     pop.style.pointerEvents = 'none';
+                     pop.className = "pixel-text";
+                     document.body.appendChild(pop);
+                     setTimeout(() => pop.remove(), 500);
+
+                     continue;
+                }
+
+                if (!turkey.isPardoned) {
+                    createParticles(turkey.x, turkey.y, "red", 20);
+                    gameOver();
+                    return; // Stop loop
+                } else {
+                    // Invincible Bump
+                    createParticles(obs.x, obs.y, "gray", 10);
+                    obstacles.splice(i, 1);
+                    score += 5; 
+                    scoreEl.innerText = score;
+                    continue;
+                }
+            }
+
+            // Clean up
+            if (obs.x + obs.width < 0) {
+                obstacles.splice(i, 1);
+                score++;
+                scoreEl.innerText = score;
+            }
+        }
+
+        // Items
+        for (let i = items.length - 1; i >= 0; i--) {
+            let item = items[i];
+            item.x -= gameSpeed;
+            
+            // Floating effect
+            let floatY = Math.sin(frameCount * 0.1) * 5;
+            
+            ctx.font = "30px Arial";
+            ctx.fillText(item.emoji, item.x, item.y + 30 + floatY);
+
+            // Collision
+            if (
+                turkey.x < item.x + item.width &&
+                turkey.x + turkey.width > item.x &&
+                turkey.y < item.y + item.height + floatY &&
+                turkey.y + turkey.height > item.y + floatY
+            ) {
+                // Collect
+                createParticles(item.x, item.y, "yellow", 10);
+                
+                if (item.type === 'score') {
+                    score += item.value;
+                } else if (item.type === 'pardon') {
+                    turkey.isPardoned = true;
+                    turkey.pardonTimer = 300; // 5 seconds approx
+                    // Visual feedback
+                    const msg = document.createElement('div');
+                    msg.innerText = "PARDONED!";
+                    msg.style.position = 'absolute';
+                    msg.style.left = '50%';
+                    msg.style.top = '30%';
+                    msg.style.transform = 'translate(-50%, -50%)';
+                    msg.style.color = 'gold';
+                    msg.style.fontWeight = 'bold';
+                    msg.style.fontSize = '2rem';
+                    msg.style.fontFamily = "'Press Start 2P', cursive";
+                    msg.style.textShadow = "2px 2px 0 #000";
+                    msg.style.transition = "opacity 1s";
+                    document.body.appendChild(msg);
+                    setTimeout(() => { msg.style.opacity = 0; setTimeout(()=>msg.remove(), 1000); }, 500);
+                }
+                
+                scoreEl.innerText = score;
+                items.splice(i, 1);
+            }
+
+            if (item.x + item.width < 0) {
+                items.splice(i, 1);
+            }
+        }
+
+        // Particles Update/Draw
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.update();
+            p.draw();
+            if (p.life <= 0) particles.splice(i, 1);
+        }
+
+        frameId = requestAnimationFrame(loop);
+    }
+
+    // Initial draw to show something before start
+    resize();
+    ctx.fillStyle = "#87CEEB";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#228B22";
+    ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+
+</script>
+</body>
+</html>
